@@ -3,78 +3,274 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Prototype</title>
+<title>Prototypes</title>
 <style>
   html, body { margin: 0; height: 100%; background: #0a0a0a; color: #ddd; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
-  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
-  #note { position: fixed; right: 10px; bottom: 8px; padding: 3px 8px; border-radius: 10px; background: rgba(0,0,0,.6); opacity: .7; pointer-events: none; }
-  #note.err { color: #ff8a8a; opacity: 1; }
+  .view { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; }
+  .view.on { visibility: visible; }
+  #bar { position: fixed; top: 8px; left: 8px; display: flex; gap: 4px; align-items: center; z-index: 5;
+         padding: 4px; border-radius: 9px; background: rgba(12,12,12,.82); border: 1px solid #2a2a2a;
+         opacity: .35; transition: opacity .25s; }
+  #bar:hover, #bar.wake, body.panel #bar { opacity: 1; }
+  #bar button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: 6px; color: #aaa; white-space: nowrap; }
+  #bar button:hover { color: #fff; background: #1d1d1d; }
+  #bar button.on { color: #fff; background: #262626; }
+  #bar .n { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 3px; background: #F5C518; vertical-align: middle; }
+  #stat { margin-left: 4px; border-left: 1px solid #2a2a2a; display: none; }
+  body.edit #stat { display: inline-block; }
+  #stat .c { color: #F5C518; } #stat .ok { color: #34D27A; } #stat .bad { color: #ff8a8a; }
+  #panel { position: fixed; top: 52px; left: 8px; z-index: 6; width: 460px; max-height: calc(100% - 70px); overflow: auto;
+           display: none; padding: 12px 14px; border-radius: 9px; background: #121212; border: 1px solid #2a2a2a; }
+  body.panel #panel { display: block; }
+  #panel h4 { margin: 12px 0 4px; font-size: 11px; letter-spacing: .08em; color: #888; text-transform: uppercase; }
+  #panel .sum { color: #bbb; } #panel .store { color: #777; font-size: 11px; margin-top: 2px; } #panel .store.bad { color: #ff8a8a; }
+  #panel details { margin-top: 10px; } #panel summary { cursor: pointer; color: #888; font-size: 12px; }
+  .row { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 10px; align-items: center; padding: 6px; border-radius: 6px; }
+  .row:hover { background: #1a1a1a; }
+  .row .go { cursor: pointer; } .row .go:hover { color: #fff; text-decoration: underline; }
+  .row .d { grid-column: 1 / -1; color: #8a8a8a; font-size: 12px; }
+  .row .when { grid-column: 1 / -1; color: #666; font-size: 11px; }
+  .pill { cursor: pointer; font-size: 11px; padding: 1px 8px; border-radius: 9px; border: 1px solid; user-select: none; }
+  .pill.u { color: #F5C518; border-color: #F5C518; background: #2A2205; }
+  .pill.p { color: #34D27A; border-color: #34D27A; background: #0E2418; }
+  .rev { cursor: pointer; width: 8px; height: 8px; border-radius: 4px; box-shadow: 0 0 0 3px #121212, 0 0 0 4.25px currentColor; background: currentColor; margin: 0 6px; }
+  .rev.y { color: #F5C518; } .rev.g { color: #34D27A; } .rev.none { visibility: hidden; }
+  .empty { color: #777; padding: 6px; }
+  #note { position: fixed; right: 10px; bottom: 8px; padding: 3px 8px; border-radius: 10px; background: rgba(0,0,0,.6); opacity: 0;
+          transition: opacity .3s; pointer-events: none; z-index: 5; }
+  #note.show { opacity: .75; } #note.err { color: #ff8a8a; opacity: 1; }
 </style>
 </head>
 <body>
-<iframe id="proto" allowfullscreen></iframe>
-<div id="note">loading</div>
+<div id="bar"></div>
+<div id="panel"></div>
+<div id="note"></div>
 <script>
 {
-  // Fixed settings. CLIENT_ID comes from the Figma app, STORE_URL from the Apps Script web app.
+  // Fixed settings. CLIENT_ID comes from the Figma app "Prototype viewer", STORE_URL from the Apps Script web app.
+  // Which Figma file and which applications: config.json next to this page.
+  // Saving is on only in browsers opened once with ?edit (stays on in that browser; ?view turns it off).
+  // Everyone else sees the saved marks and the tabs only; their clicks are not saved.
   const CLIENT_ID = 'EJ1137egWInLHat04eDTk7';
   const STORE_URL = 'https://script.google.com/macros/s/AKfycbym_1MEnjF4rDbMt1bv4UvA4fiKRAR8JtlnoEEsgCrjJS6UY9MjmZa7wo3TzjoU9Q0m/exec';
   const FIGMA = 'https://www.figma.com';
-  // Variant ids of the two mark components (Drawing kit page). Hover variants are never saved.
-  const TAG = { '1485:38': '1485:38', '1485:44': '1485:38', '1485:50': '1485:50', '1485:56': '1485:50' };
-  const DOT = { '1487:11': '1487:11', '1487:13': '1487:13' };
+  const REG = 'reg|';   // store rows whose node id starts with this describe a change (written by Claude / MCP), not a click
 
+  const $ = id => document.getElementById(id);
+  const bar = $('bar'), panel = $('panel'), note = $('note');
   const q = new URLSearchParams(location.search);
-  const file = q.get('file') || '', start = q.get('node') || '';
-  const note = document.getElementById('note');
-  const say = (t, bad) => { note.textContent = t; note.className = bad ? 'err' : ''; };
-  const frame = document.getElementById('proto');
-  let marks = {}, current = '', restoring = false, loaded = false, ready = false;
+  if (q.has('edit')) localStorage.setItem('pv-edit', '1');
+  if (q.has('view')) localStorage.removeItem('pv-edit');
+  if (q.has('edit') || q.has('view')) history.replaceState(null, '', location.pathname + location.hash);
+  const EDIT = localStorage.getItem('pv-edit') === '1';
+  document.body.classList.toggle('edit', EDIT);
 
-  if (!file) say('link has no file', true);
-  else {
-    const src = 'https://embed.figma.com/proto/' + encodeURIComponent(file) +
-      '?node-id=' + encodeURIComponent(start.replace(':', '-')) +
+  let noteT, sticky = false;
+  function say(t, bad, keep) {                       // small note bottom right: errors stay, the rest fades
+    if (!EDIT && !bad) return;
+    note.textContent = t; note.className = bad ? 'err' : 'show'; sticky = !!keep;
+    clearTimeout(noteT); if (!bad) noteT = setTimeout(() => { if (!sticky) note.className = ''; }, 2000);
+  }
+
+  let cfg, canon = {};                               // any variant id -> its saved base variant id
+  let marks = {}, reg = {}, pending = {}, loaded = false, lastLoad = null, loadBad = false, loadSeq = 0;
+  const views = {};                                  // app key -> { el, app, ready, current, restoring, go }
+
+  fetch('config.json', { cache: 'no-store' }).then(r => r.json()).then(c => { cfg = c; start(); })
+    .catch(() => say('config.json could not load', true));
+
+  function start() {
+    document.title = cfg.title || 'Prototypes';
+    for (const k in cfg.tag) cfg.tag[k].forEach(v => { canon[v] = cfg.tag[k][0]; });
+    for (const k in cfg.dot) cfg.dot[k].forEach(v => { canon[v] = cfg.dot[k][0]; });
+    cfg.apps.forEach(a => {
+      const b = document.createElement('button');
+      b.textContent = a.label; b.dataset.key = a.key;
+      b.onclick = () => { location.hash = a.key; };
+      bar.appendChild(b);
+    });
+    const s = document.createElement('button'); s.id = 'stat'; s.title = 'What is updated, presented and reviewed';
+    s.onclick = () => { document.body.classList.toggle('panel'); if (document.body.classList.contains('panel')) load(); };
+    bar.appendChild(s);
+    addEventListener('hashchange', route);
+    route();
+    load();
+    setInterval(load, 30000);
+    addEventListener('focus', load);
+  }
+
+  // ---------- tabs ----------
+  function route() {
+    const key = location.hash.slice(1) || localStorage.getItem('pv-tab') || cfg.apps[0].key;
+    const app = cfg.apps.find(a => a.key === key) || cfg.apps[0];
+    if (location.hash.slice(1) !== app.key) history.replaceState(null, '', '#' + app.key);
+    show(app);
+  }
+  function make(app) {
+    if (views[app.key]) return views[app.key];
+    const el = document.createElement('iframe');
+    el.className = 'view'; el.allowFullscreen = true;
+    el.src = 'https://embed.figma.com/proto/' + encodeURIComponent(cfg.file) +
+      '?node-id=' + encodeURIComponent(app.node.replace(':', '-')) +
       '&embed-host=viewer&client-id=' + encodeURIComponent(CLIENT_ID) +
       '&scaling=contain&content-scaling=fixed&hide-ui=1';
-    frame.src = src;
-    fetch(STORE_URL + '?file=' + encodeURIComponent(file))
-      .then(r => r.json()).then(d => { marks = d.marks || {}; loaded = true; say('ready'); restore(); })
-      .catch(() => say('saved marks could not load', true));
+    document.body.insertBefore(el, bar);
+    return views[app.key] = { el, app, ready: false, current: app.node, restoring: false, go: '' };
   }
-
-  function send(type, data) { frame.contentWindow.postMessage({ type, data }, FIGMA); }
-
-  function restore() {
-    if (!loaded || !ready) return;   // wait for both the saved marks and the prototype
-    restoring = true;
-    for (const [nodeId, m] of Object.entries(marks)) {
-      if (!current || !m.f || m.f === current) send('CHANGE_COMPONENT_STATE', { nodeId, newVariantId: m.v });
-    }
-    setTimeout(() => { restoring = false; }, 400);
+  function show(app) {
+    localStorage.setItem('pv-tab', app.key);
+    make(app);
+    for (const [k, v] of Object.entries(views)) v.el.classList.toggle('on', k === app.key);
+    for (const b of bar.querySelectorAll('button[data-key]')) b.classList.toggle('on', b.dataset.key === app.key);
+    wake();
   }
+  function warmNext() {                              // load the other tabs one at a time in the background
+    const next = cfg.apps.find(a => !views[a.key]);
+    if (next) make(next);
+  }
+  let wakeT;
+  function wake() { bar.classList.add('wake'); clearTimeout(wakeT); wakeT = setTimeout(() => bar.classList.remove('wake'), 2500); }
+  addEventListener('mousemove', e => { if (e.clientY < 60) wake(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') document.body.classList.remove('panel'); });
+  addEventListener('blur', () => setTimeout(() => {   // a click into the prototype closes the list
+    if (document.activeElement && document.activeElement.tagName === 'IFRAME') document.body.classList.remove('panel');
+  }, 0));
 
-  function save(nodeId, v) {
-    if (marks[nodeId] && marks[nodeId].v === v) return;
-    marks[nodeId] = { v, f: current };
-    say('saving');
+  // ---------- store ----------
+  function load() {
+    const asked = Date.now(), seq = ++loadSeq;
+    return fetch(STORE_URL + '?file=' + encodeURIComponent(cfg.file), { cache: 'no-store' })
+      .then(r => r.json()).then(d => {
+        if (seq !== loadSeq) return;                 // an older answer arriving late
+        const next = {}, nreg = {};
+        for (const [id, m] of Object.entries(d.marks || {})) {
+          if (id.startsWith(REG)) { try { nreg[id.slice(REG.length)] = JSON.parse(m.v); } catch (e) {} }
+          else next[id] = m;
+        }
+        for (const [id, p] of Object.entries(pending)) {   // keep my own click until the store has it
+          if ((next[id] && marks[id] && next[id].v === marks[id].v) || p < asked - 120000) delete pending[id];
+          else if (marks[id]) next[id] = marks[id];
+        }
+        const changed = Object.keys(next).filter(id => !marks[id] || marks[id].v !== next[id].v || marks[id].f !== next[id].f);
+        marks = next; reg = nreg; loaded = true; lastLoad = new Date(); loadBad = false;
+        for (const v of Object.values(views)) restore(v, changed);
+        render();
+      })
+      .catch(() => { if (seq === loadSeq) { loadBad = true; render(); say('Saved marks could not load', true); } });
+  }
+  function save(nodeId, v, frameId, tries = 0) {
+    if (!EDIT) return;
+    if (!tries && marks[nodeId] && marks[nodeId].v === v) return;
+    marks[nodeId] = { v, f: frameId, t: new Date().toISOString() };
+    pending[nodeId] = Date.now();
+    render(); say('saving', false, true);
     fetch(STORE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ file, nodeId: "'" + nodeId, variantId: "'" + v, frameId: "'" + current }) })  // leading ' keeps ids as text in the sheet
-      .then(r => r.json()).then(d => say(d.ok ? 'saved' : 'not saved', !d.ok))
-      .catch(() => say('not saved', true));
+      body: JSON.stringify({ file: cfg.file, nodeId: "'" + nodeId, variantId: "'" + v, frameId: "'" + frameId }) })  // leading ' keeps ids as text in the sheet
+      .then(r => r.json()).then(d => { if (!d.ok) throw 0; if (marks[nodeId].v === v) say('saved'); })
+      .catch(() => {
+        if (marks[nodeId].v !== v) return;           // clicked again meanwhile
+        if (tries < 2) setTimeout(() => save(nodeId, v, frameId, tries + 1), 1500 * (tries + 1));
+        else say('Not saved. Click again.', true);
+      });
   }
 
-  window.addEventListener('message', e => {
+  // ---------- prototype ----------
+  function send(view, type, data) { view.el.contentWindow.postMessage({ type, data }, FIGMA); }
+  function restore(view, only) {
+    if (!loaded || !view.ready) return;
+    view.restoring = true;
+    for (const [nodeId, m] of Object.entries(marks)) {
+      if (m.f !== view.current || (only && !only.includes(nodeId))) continue;
+      send(view, 'CHANGE_COMPONENT_STATE', { nodeId, newVariantId: m.v });
+    }
+    clearTimeout(view.rt); view.rt = setTimeout(() => { view.restoring = false; }, 400);
+  }
+  addEventListener('message', e => {
     if (e.origin !== FIGMA || !e.data || typeof e.data !== 'object') return;
+    const view = Object.values(views).find(v => v.el.contentWindow === e.source);
+    if (!view) return;
     const { type, data } = e.data;
     if (type === 'INITIAL_LOAD' || type === 'PRESENTED_NODE_CHANGED') {
-      if (data && data.presentedNodeId) current = String(data.presentedNodeId);
-      ready = true; restore(); setTimeout(restore, 1200);
-    } else if (type === 'NEW_STATE' && data && !restoring && data.interactionType !== 'NONE') {  // NONE = set by this page, not a click
-      const nodeId = String(data.nodeId), v = String(data.newVariantId);
-      if (v in TAG) save(nodeId, TAG[v]);
-      else if (v in DOT) save(nodeId, DOT[v]);
+      if (data && data.presentedNodeId) view.current = String(data.presentedNodeId);
+      const first = !view.ready; view.ready = true;
+      if (view.go && view.go !== view.current) { const g = view.go; view.go = ''; send(view, 'NAVIGATE_TO_FRAME_AND_CLOSE_OVERLAYS', { nodeId: g }); return; }
+      restore(view); setTimeout(() => restore(view), 1200);
+      if (first) setTimeout(warmNext, 1500);
+    } else if (type === 'NEW_STATE' && data && !view.restoring && !data.isTimedChange) {
+      const nodeId = String(data.nodeId), v = String(data.newVariantId), c = String(data.currentVariantId);
+      if (v in canon && canon[c] !== canon[v]) save(nodeId, canon[v], view.current);   // hover changes keep the same base: never saved
     }
+  });
+
+  // ---------- status list (edit browsers only) ----------
+  const esc = t => String(t || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const day = t => { const d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleDateString([], { day: 'numeric', month: 'short' }) : ''; };
+  function items() {
+    const P = cfg.tag.presented[0], R = cfg.dot.reviewed[0], keys = cfg.apps.map(a => a.key);
+    return Object.entries(reg).filter(([, r]) => keys.includes(r.app)).map(([tag, r]) => {
+      const tm = marks[tag], dm = r.dot && marks[r.dot];
+      return { tag, ...r, presented: ((tm && tm.v) || r.tagState) === P, reviewed: !r.dot || ((dm && dm.v) || r.dotState) === R,
+               tagTime: tm && tm.t, dotTime: dm && dm.t };
+    });
+  }
+  function row(i) {
+    const when = [i.time ? 'Updated ' + day(i.time) : '', i.presented && i.tagTime ? 'Presented ' + day(i.tagTime) : '',
+                  i.dot && i.reviewed && i.dotTime ? 'Reviewed ' + day(i.dotTime) : ''].filter(Boolean).join(' · ');
+    return '<div class="row" data-tag="' + esc(i.tag) + '">' +
+      '<div class="go" title="Open this board">' + esc(i.frame) + (i.screen ? ' · ' + esc(i.screen) : '') + '</div>' +
+      '<span class="pill ' + (i.presented ? 'p">Presented' : 'u">Updated') + '</span>' +
+      '<span class="rev ' + (!i.dot ? 'none' : i.reviewed ? 'g' : 'y') + '" title="' + (i.reviewed ? 'Reviewed' : 'Needs review') + '"></span>' +
+      (i.desc ? '<div class="d">' + esc(i.desc) + '</div>' : '') + (when ? '<div class="when">' + when + '</div>' : '') + '</div>';
+  }
+  function render() {
+    if (!cfg || !EDIT) return;
+    const all = items();
+    const toReview = all.filter(i => !i.reviewed).length, toPresent = all.filter(i => !i.presented).length;
+    const s = $('stat');
+    s.innerHTML = loadBad ? '<span class="bad">Marks not loading</span>'
+      : toReview ? '<span class="c">' + toReview + ' to review</span>' : '<span class="ok">All reviewed</span>';
+    for (const b of bar.querySelectorAll('button[data-key]')) {
+      const n = all.some(i => i.app === b.dataset.key && !i.reviewed);
+      let d = b.querySelector('.n'); if (n && !d) { d = document.createElement('span'); d.className = 'n'; b.appendChild(d); }
+      if (!n && d) d.remove();
+    }
+    let h = '<div class="sum">' + toReview + ' to review · ' + toPresent + ' to present</div>' +
+      '<div class="store' + (loadBad ? ' bad' : '') + '">' + (loadBad ? 'Saved marks could not load. Check the internet connection.' :
+        loaded ? 'Saved marks checked ' + lastLoad.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Loading saved marks') + '</div>';
+    const open = all.filter(i => !i.reviewed || !i.presented), done = all.filter(i => i.reviewed && i.presented);
+    for (const app of cfg.apps) {
+      const list = open.filter(i => i.app === app.key);
+      if (list.length) h += '<h4>' + esc(app.label) + '</h4>' + list.map(row).join('');
+    }
+    if (!open.length) h += '<div class="empty">Nothing open. Everything is reviewed and presented.</div>';
+    if (done.length) {
+      h += '<details><summary>Done (' + done.length + ')</summary>';
+      for (const app of cfg.apps) { const list = done.filter(i => i.app === app.key); if (list.length) h += '<h4>' + esc(app.label) + '</h4>' + list.map(row).join(''); }
+      h += '</details>';
+    }
+    const wasOpen = panel.querySelector('details') && panel.querySelector('details').open, top = panel.scrollTop;
+    panel.innerHTML = h;
+    if (wasOpen && panel.querySelector('details')) panel.querySelector('details').open = true;
+    panel.scrollTop = top;
+  }
+  function setMark(nodeId, v, r) {                  // a click in the list = the same as a click on the board
+    save(nodeId, v, r.frameId);
+    const view = views[r.app];
+    if (view && view.ready && view.current === r.frameId) { view.restoring = true; send(view, 'CHANGE_COMPONENT_STATE', { nodeId, newVariantId: v });
+      clearTimeout(view.rt); view.rt = setTimeout(() => { view.restoring = false; }, 400); }
+  }
+  panel.addEventListener('click', e => {
+    const el = e.target.closest('.row'); if (!el) return;
+    const tag = el.dataset.tag, r = reg[tag]; if (!r) return;
+    const i = items().find(x => x.tag === tag);
+    if (e.target.classList.contains('pill')) return setMark(tag, i.presented ? cfg.tag.updated[0] : cfg.tag.presented[0], r);
+    if (e.target.classList.contains('rev') && r.dot) return setMark(r.dot, i.reviewed ? cfg.dot.open[0] : cfg.dot.reviewed[0], r);
+    if (!e.target.closest('.go')) return;
+    const app = cfg.apps.find(a => a.key === r.app); if (!app) return;
+    location.hash = app.key; show(app);
+    const v = views[app.key];
+    if (r.frameId && v.current !== r.frameId) { if (v.ready) send(v, 'NAVIGATE_TO_FRAME_AND_CLOSE_OVERLAYS', { nodeId: r.frameId }); else v.go = r.frameId; }
+    document.body.classList.remove('panel');
   });
 }
 </script>
