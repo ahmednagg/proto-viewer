@@ -29,7 +29,7 @@
   const note = document.getElementById('note');
   const say = (t, bad) => { note.textContent = t; note.className = bad ? 'err' : ''; };
   const frame = document.getElementById('proto');
-  let marks = {}, current = '', restoring = false;
+  let marks = {}, current = '', restoring = false, loaded = false, ready = false;
 
   if (!file) say('link has no file', true);
   else {
@@ -39,13 +39,14 @@
       '&scaling=contain&content-scaling=fixed&hide-ui=1';
     frame.src = src;
     fetch(STORE_URL + '?file=' + encodeURIComponent(file))
-      .then(r => r.json()).then(d => { marks = d.marks || {}; say('ready'); restore(); })
+      .then(r => r.json()).then(d => { marks = d.marks || {}; loaded = true; say('ready'); restore(); })
       .catch(() => say('saved marks could not load', true));
   }
 
   function send(type, data) { frame.contentWindow.postMessage({ type, data }, FIGMA); }
 
   function restore() {
+    if (!loaded || !ready) return;   // wait for both the saved marks and the prototype
     restoring = true;
     for (const [nodeId, m] of Object.entries(marks)) {
       if (!current || !m.f || m.f === current) send('CHANGE_COMPONENT_STATE', { nodeId, newVariantId: m.v });
@@ -68,8 +69,8 @@
     const { type, data } = e.data;
     if (type === 'INITIAL_LOAD' || type === 'PRESENTED_NODE_CHANGED') {
       if (data && data.presentedNodeId) current = String(data.presentedNodeId);
-      restore();
-    } else if (type === 'NEW_STATE' && data && !restoring) {
+      ready = true; restore(); setTimeout(restore, 1200);
+    } else if (type === 'NEW_STATE' && data && !restoring && data.interactionType !== 'NONE') {  // NONE = set by this page, not a click
       const nodeId = String(data.nodeId), v = String(data.newVariantId);
       if (v in TAG) save(nodeId, TAG[v]);
       else if (v in DOT) save(nodeId, DOT[v]);
