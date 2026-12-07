@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0a0a; color: #ddd; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  #note { position: fixed; right: 10px; bottom: 8px; padding: 3px 8px; border-radius: 10px; background: rgba(0,0,0,.6); opacity: .7; pointer-events: none; }
+  #note.err { color: #ff8a8a; opacity: 1; }
+</style>
+</head>
+<body>
+<iframe id="proto" allowfullscreen></iframe>
+<div id="note">loading</div>
+<script>
+{
+  // Fixed settings. CLIENT_ID comes from the Figma app, STORE_URL from the Apps Script web app.
+  const CLIENT_ID = 'EJ1137egWInLHat04eDTk7';
+  const STORE_URL = 'https://script.google.com/macros/s/AKfycbym_1MEnjF4rDbMt1bv4UvA4fiKRAR8JtlnoEEsgCrjJS6UY9MjmZa7wo3TzjoU9Q0m/exec';
+  const FIGMA = 'https://www.figma.com';
+  // Variant ids of the two mark components (Drawing kit page). Hover variants are never saved.
+  const TAG = { '1485:38': '1485:38', '1485:44': '1485:38', '1485:50': '1485:50', '1485:56': '1485:50' };
+  const DOT = { '1487:11': '1487:11', '1487:13': '1487:13' };
+
+  const q = new URLSearchParams(location.search);
+  const file = q.get('file') || '', start = q.get('node') || '';
+  const note = document.getElementById('note');
+  const say = (t, bad) => { note.textContent = t; note.className = bad ? 'err' : ''; };
+  const frame = document.getElementById('proto');
+  let marks = {}, current = '', restoring = false;
+
+  if (!file) say('link has no file', true);
+  else {
+    const src = 'https://embed.figma.com/proto/' + encodeURIComponent(file) +
+      '?node-id=' + encodeURIComponent(start.replace(':', '-')) +
+      '&embed-host=viewer&client-id=' + encodeURIComponent(CLIENT_ID) +
+      '&scaling=contain&content-scaling=fixed&hide-ui=1';
+    frame.src = src;
+    fetch(STORE_URL + '?file=' + encodeURIComponent(file))
+      .then(r => r.json()).then(d => { marks = d.marks || {}; say('ready'); restore(); })
+      .catch(() => say('saved marks could not load', true));
+  }
+
+  function send(type, data) { frame.contentWindow.postMessage({ type, data }, FIGMA); }
+
+  function restore() {
+    restoring = true;
+    for (const [nodeId, m] of Object.entries(marks)) {
+      if (!current || !m.f || m.f === current) send('CHANGE_COMPONENT_STATE', { nodeId, newVariantId: m.v });
+    }
+    setTimeout(() => { restoring = false; }, 400);
+  }
+
+  function save(nodeId, v) {
+    if (marks[nodeId] && marks[nodeId].v === v) return;
+    marks[nodeId] = { v, f: current };
+    say('saving');
+    fetch(STORE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ file, nodeId: "'" + nodeId, variantId: "'" + v, frameId: "'" + current }) })  // leading ' keeps ids as text in the sheet
+      .then(r => r.json()).then(d => say(d.ok ? 'saved' : 'not saved', !d.ok))
+      .catch(() => say('not saved', true));
+  }
+
+  window.addEventListener('message', e => {
+    if (e.origin !== FIGMA || !e.data || typeof e.data !== 'object') return;
+    const { type, data } = e.data;
+    if (type === 'INITIAL_LOAD' || type === 'PRESENTED_NODE_CHANGED') {
+      if (data && data.presentedNodeId) current = String(data.presentedNodeId);
+      restore();
+    } else if (type === 'NEW_STATE' && data && !restoring) {
+      const nodeId = String(data.nodeId), v = String(data.newVariantId);
+      if (v in TAG) save(nodeId, TAG[v]);
+      else if (v in DOT) save(nodeId, DOT[v]);
+    }
+  });
+}
+</script>
+</body>
+</html>
